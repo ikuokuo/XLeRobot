@@ -80,21 +80,24 @@ class XLerobot2WheelsHost:
         try:
             while self._is_running:
                 loop_start = time.time()
-                
+
+                cmd_received = False
+
                 # Check for commands with timeout
                 if self.zmq_cmd_socket.poll(timeout=1):  # 1ms timeout
                     try:
                         cmd_string = self.zmq_cmd_socket.recv_string(zmq.NOBLOCK)
                         cmd = json.loads(cmd_string)
                         self._process_command(cmd)
+                        cmd_received = True
                         self.last_cmd_time = time.time()
                     except zmq.Again:
                         pass  # No command available
                     except json.JSONDecodeError as e:
                         logger.error(f"Failed to decode command: {e}")
-                
-                # Check watchdog timeout
-                if time.time() - self.last_cmd_time > self.host_config.watchdog_timeout_ms / 1000.0:
+
+                # Check watchdog timeout — only if NO command was received this cycle
+                if not cmd_received and time.time() - self.last_cmd_time > self.host_config.watchdog_timeout_ms / 1000.0:
                     logger.warning("Watchdog timeout - stopping base motors")
                     self.robot.stop_base()
                     self.last_cmd_time = time.time()  # Reset to avoid spam
@@ -125,6 +128,26 @@ class XLerobot2WheelsHost:
     def _process_command(self, cmd: dict[str, Any]):
         """Process a received command"""
         try:
+            # Handle PING from web_control RemoteCore
+            if cmd.get("command") == "ping":
+                pong = json.dumps({
+                    "type": "response",
+                    "response": "pong",
+                    "data": {},
+                    "timestamp": time.time()
+                })
+                self.zmq_observation_socket.send_string(pong)
+                return
+
+            # Debug: show received action and wheel commands
+            base_goal_vel = {k: v for k, v in cmd.items() if k.endswith(".vel")}
+            if base_goal_vel:
+                wheel_cmd = self.robot._body_to_wheel_raw(
+                    base_goal_vel.get("x.vel", 0.0),
+                    base_goal_vel.get("theta.vel", 0.0),
+                )
+                print(f"[HOST] action={cmd} → base_vel={base_goal_vel} → wheels={wheel_cmd}")
+
             # Send command to robot
             self.robot.send_action(cmd)
         except Exception as e:
@@ -188,17 +211,17 @@ def main():
     
     # Create configs
     robot_config = XLerobot2WheelsConfig(
-        id=args.robot.id,
-        port1=args.robot.port1,
-        port2=args.robot.port2,
+        id=getattr(args, "robot.id"),
+        port1=getattr(args, "robot.port1"),
+        port2=getattr(args, "robot.port2"),
     )
-    
+
     host_config = XLerobot2WheelsHostConfig(
-        port_zmq_cmd=args.host.port_zmq_cmd,
-        port_zmq_observations=args.host.port_zmq_observations,
-        connection_time_s=args.host.connection_time_s,
-        watchdog_timeout_ms=args.host.watchdog_timeout_ms,
-        max_loop_freq_hz=args.host.max_loop_freq_hz,
+        port_zmq_cmd=getattr(args, "host.port_zmq_cmd"),
+        port_zmq_observations=getattr(args, "host.port_zmq_observations"),
+        connection_time_s=getattr(args, "host.connection_time_s"),
+        watchdog_timeout_ms=getattr(args, "host.watchdog_timeout_ms"),
+        max_loop_freq_hz=getattr(args, "host.max_loop_freq_hz"),
     )
     
     # Create and run host

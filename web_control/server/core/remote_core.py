@@ -7,6 +7,7 @@ with robot hosts via ZeroMQ.
 """
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -151,8 +152,31 @@ class RemoteCore:
             # Validate inputs
             speed = max(0.0, min(1.0, speed))  # Clamp speed to [0, 1]
 
-            # Send move command
-            cmd_data = RobotProtocol.encode_move_command(direction, speed)
+            # Map direction to action dict expected by xlerobot send_action()
+            # Speed levels matching xlerobot_2wheels: linear 0.1~0.3, angular 30~90
+            linear_speed = speed * 0.3   # max 0.3 m/s
+            angular_speed = speed * 90   # max 90 deg/s
+
+            action = {}
+            if direction == 'forward':
+                action['theta.vel'] = angular_speed   # 前进
+            elif direction == 'backward':
+                action['theta.vel'] = -angular_speed  # 后退
+            elif direction == 'left':
+                action['x.vel'] = linear_speed        # 左转
+            elif direction == 'right':
+                action['x.vel'] = -linear_speed       # 右转
+            elif direction == 'rotate_left':
+                action['theta.vel'] = angular_speed
+            elif direction == 'rotate_right':
+                action['theta.vel'] = -angular_speed
+            elif direction == 'stop':
+                action['x.vel'] = 0.0
+                action['theta.vel'] = 0.0
+
+            # Send as raw JSON (not wrapped in RobotProtocol)
+            cmd_data = json.dumps(action).encode('utf-8')
+            print(f"[ZMQ SEND] {action} → {self.config.get_robot_cmd_address()}")
             await self.cmd_socket.send(cmd_data)
 
             self.logger.debug(f"Sent move command: {direction} @ {speed}")
