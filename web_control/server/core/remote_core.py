@@ -92,6 +92,7 @@ class RemoteCore:
             ping_success = await self._ping_robot()
             if ping_success:
                 self.connected = True
+                self.last_ping_time = time.time()
                 self.robot_state['status'] = 'connected'
                 self.logger.info(f"Successfully connected to {self.config.robot_type} host")
 
@@ -388,13 +389,17 @@ class RemoteCore:
         """Background task to periodically ping the robot host."""
         while self.connected:
             try:
-                current_time = time.time()
-                if current_time - self.last_ping_time >= self.ping_interval:
-                    ping_success = await self._ping_robot()
-                    if not ping_success:
+                if time.time() - self.last_ping_time > self.ping_interval:
+                    # No data for a while — send ping probe, wait, then recheck
+                    try:
+                        cmd_data = RobotProtocol.encode_command(CommandType.PING)
+                        await self.cmd_socket.send(cmd_data)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.0)
+                    if time.time() - self.last_ping_time > self.ping_interval:
                         self.logger.warning("Ping failed - connection may be lost")
                         # Could implement reconnection logic here
-                    self.last_ping_time = current_time
 
                 await asyncio.sleep(1.0)  # Check every second
 
@@ -412,6 +417,9 @@ class RemoteCore:
                     timeout=self.config.polling_timeout_ms / 1000.0
                 )
 
+                # Any data from host means connection is alive
+                self.last_ping_time = time.time()
+
                 # Decode response
                 response = RobotProtocol.decode_response(data)
 
@@ -424,11 +432,17 @@ class RemoteCore:
                 elif response_type == ResponseType.VIDEO.value:
                     self._update_video_frame(response.get('data', {}))
 
+                elif response_type == ResponseType.PONG.value:
+                    pass  # Already handled by last_ping_time update above
+
                 elif response_type == ResponseType.ERROR.value:
                     self.logger.warning(f"Robot host error: {response.get('data', {}).get('message', 'Unknown error')}")
 
             except asyncio.TimeoutError:
                 # Normal timeout - continue loop
+                continue
+
+            except zmq.Again:
                 continue
 
             except Exception as e:
